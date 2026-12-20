@@ -1,0 +1,7 @@
+# Merge list for the `deploy` branch, applied in this order on top of upstream main.
+# Fields: PR number, pinned head SHA, short name. Lines starting with # are ignored.
+# A PR listed here is merged with --no-ff at exactly the pinned SHA (no rebase, authors kept).
+# To take a newer head of a PR, change the SHA here after it has been reviewed and tested.
+28 83bc8239b7574f0b61a0ded8b724383ddd4b46d2 feat/chat-logprobs-decode-path
+31 14e5247cc9aca7f7371f3f6a3c4a0b8d1a74f9b5 feat/evict-largest-slot
+32 833ecf090e1035a15c0475cf26165cb2463e5c79 feat/short-prompts-beside-a-long-prefill
