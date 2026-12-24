@@ -1,9 +1,10 @@
 # deploy branch
 
-This branch is what we run. Since 2026-12-22 it is upstream `main` with nothing merged on top. The
-branch adds only this file and the rebuild tooling. When a pull request has to be carried again, it
-goes into `tools/deploy-merges.txt` and is merged with `--no-ff` at a pinned head (no rebase, the
-authors' commits are unchanged); `tools/rebuild-deploy.sh` rebuilds the branch from that list.
+This branch is what we run. Since 2026-12-24 it is upstream `main` with **one own patch** (see
+"Own patch"), no pull request merged on top, this file and the rebuild tooling. When a pull request
+has to be carried again, it goes into `tools/deploy-merges.txt` and is merged with `--no-ff` at a
+pinned head (no rebase, the authors' commits are unchanged). Own patches lie in `tools/patches/`.
+`tools/rebuild-deploy.sh` rebuilds the branch from both.
 
 What is rolled out carries a tag `deploy-YYYY-MM-DD-<n>` on this branch. The branch is rebuilt,
 not continued: its history starts at the upstream base each time, older states stay reachable
@@ -73,7 +74,8 @@ minutes of mixed load.
 | one-token request of 1.1k tokens, mean / P95 | 211.2 / 232 ms | 211.4 / 229 ms | 212.0 / 229 ms |
 | 411 recorded requests, one after the other | 179.1 s | 179.7 s | 180.9 s |
 
-**After every engine or driver update measure the table again and replace it. Never carry an old one over:** the engine
+**After every engine or driver update measure the table again and replace it. Never carry an old one over** (one
+exception, checked byte for byte: "Own patch")**:** the engine
 takes every entry that cuBLASLt still accepts, also when it is no longer the fastest or the build has new candidates.
 How: start the new build on the test host with the shipped table, run the recorded requests and a prompt for every step
 of 64 tokens, copy `q4_lt_algos_sm121.bin` out of the runtime directory, then check two starts with it as above. Two
@@ -99,13 +101,48 @@ Unchanged from our three PRs (#28, #31, #32, all upstream since 2026-12-22): `Q4
 `Q4_KV_RECLAIM_MIN_AVAIL_MB`, `Q4_KV_RECLAIM_FILE`, `Q4_EVICT_RETRY_AFTER_S`, `Q4_IPC_SEND_TIMEOUT_S`,
 `Q4_SHORT_BESIDE_PREFILL`.
 
-## Known upstream problem
+## Own patch: `tools/patches/0001-w19-empty-counters.patch`
 
-The engine ends with `W19 failed stochastic audit` when `Head::report()` (`src/w19_stoch.cu:425`) finds no
-sampled row. Every prefill of a request with `top_k` clears the shared counters (`Head::begin()`), so a sampled
-request that ends on slot 0 right after another one started its prefill has zero rows. Seen once in production
-(2026-12-23, three sampled conversations at a time). Unchanged in V8.3. This cause is read in the code,
-not confirmed: two sampled requests at a time did not reproduce it (40 rounds).
+**What it fixes.** The engine process ended with `W19 failed stochastic audit` (exit 134) and every open request
+was lost. No row was wrong: `Head::report()` (`src/w19_stoch.cu`) took empty counters for a failed audit. All slots
+share one set of counters, every sampled prefill clears it (`Head::begin()`), and rows of packed decode steps are
+not counted. So a sampled request on slot 0 found `rows=0` when it ended while another request with the same
+`top_k` was still in a prefill of more than one chunk. Two more ways lead there through the KV reclaimer: it
+refuses a sampled prompt on slot 0 before its prefill, or it takes slot 0 for a sampled prompt on another slot.
+
+**What it changes.** One condition: with more than one slot, or for a request the reclaimer ended, only counted
+errors fail the audit. No device code and no number changes. What is given up: with several slots, a request on
+slot 0 without any counted row is no longer an error.
+
+**How long.** Upstream `main` at `c0c445e` (V8.3.1) does not have it; the patch applies there unchanged. Carry it
+over every upstream update until upstream has its own fix. The rebuild script applies it, says so when the base
+already contains it, and stops when it no longer applies. Then read what upstream changed before dropping it, and
+run the trigger below against the new build.
+
+**Trigger** (two requests, two seconds; the build without the patch ends on the first run):
+
+```sh
+URL=http://127.0.0.1:8014/v1/chat/completions; M=Qwen/Qwen4-35B-A3B
+python3 -c 'import json,random; print(json.dumps({"model":"'$M'","max_tokens":8,"messages":[{"role":"user","content":"\n".join("Line %d: %d"%(i,random.randrange(10**5)) for i in range(5000))+"\nReply with OK."}]}))' > long.json
+curl -sN $URL -H 'Content-Type: application/json' -d '{"model":"'$M'","stream":true,"max_tokens":4000,"messages":[{"role":"user","content":"Write a long story about a lighthouse."}]}' > /dev/null & A=$!
+sleep 1; curl -s $URL -H 'Content-Type: application/json' -d @long.json & sleep 1.5; kill $A; wait
+```
+
+A run that hit the window leaves one line `[W19_STOCH] ... rows=0` in the engine log.
+
+Measured on the test host, `deploy-2026-12-24-1` against this build, same env file, same algorithm table:
+
+| | without the patch | with the patch |
+|---|---|---|
+| the trigger | ended on run 1 (three more starts the same day: 3 of 3) | 25 of 25 runs answered, window hit in all 25 |
+| prompt on slot 0 refused by the reclaimer / slot 0 taken | ended, 2 of 2 / 1 of 1 | 3 of 3 / 3 of 3: the engine stays up and that client gets "Memory ran short" |
+| first-token logprobs of 293 recorded requests | reference | all bit-identical, before and after the runs above |
+| 98 recorded requests with sampling and a fixed seed | reference | same text |
+| one-token request of 1.1k tokens, mean / P95 | 211 / 227 ms | 212 / 229 ms |
+| device code (`.nv_fatbin` of `q4_engine`, `q4_engine.o`, `w19_stoch.o`) | reference | byte-identical |
+
+The fixed algorithm table stays the one measured for `deploy-2026-12-24-1`: device code and candidate list are the
+same, so there is nothing new to measure. This is the only case in which it may be carried over.
 
 ## Not included
 
@@ -122,8 +159,9 @@ git diff origin/deploy deploy-rebuild --stat  # what the new upstream main bring
 ```
 
 The script fetches upstream `main` and `refs/pull/<n>/head` for every listed PR, merges each at
-its pinned SHA in list order, reports a PR whose head moved on, stops on a conflict, and puts
-`DEPLOY.md` and `tools/` on top. An empty list is fine. It never pushes. After the build and the
+its pinned SHA in list order, reports a PR whose head moved on, applies every patch in
+`tools/patches/` as its own commit, stops on a conflict, and puts `DEPLOY.md` and `tools/` on top.
+An empty list is fine. It never pushes. After the build and the
 checks below pass: push it as `deploy` (`--force-with-lease`), tag the commit that gets rolled out.
 
 To take a PR in or out, or a newer head of one: edit `tools/deploy-merges.txt`, rebuild, test.
@@ -140,6 +178,7 @@ To take a PR in or out, or a newer head of one: edit `tools/deploy-merges.txt`, 
   same `q4_lt_algos_sm121.bin`** (it lies in `--cache-dir`): the engine times several cuBLASLt
   algorithms the first time it sees a matrix size and keeps the fastest, so two starts of the same
   binary can pick differently and give different first-token logprobs for some prompt lengths.
+- The trigger under "Own patch", at least 20 runs: the engine has to stay up.
 - A conversation with unrelated short requests between the turns, at least 24 turns: no turn may read
   the whole prompt again.
 - Long prompts give the same text with and without neighbours; the reclaimer never lets available
