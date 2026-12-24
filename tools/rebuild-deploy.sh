@@ -1,6 +1,7 @@
 #!/bin/bash
 # Rebuild the `deploy` branch: upstream main + the PRs in tools/deploy-merges.txt, each as a
-# --no-ff merge commit at its pinned SHA, then the deploy files (DEPLOY.md, tools/) on top.
+# --no-ff merge commit at its pinned SHA, then our own patches (tools/patches/*.patch, one commit
+# each, in name order), then the deploy files (DEPLOY.md, tools/) on top.
 #
 #   tools/rebuild-deploy.sh [--base <ref>] [--files-from <ref>] [--branch <name>]
 #
@@ -11,7 +12,8 @@
 # Needs remotes `upstream` (Aldrise/aldrise-qwen4-spark) and `origin` (the fork). PR heads are
 # fetched from upstream refs/pull/<n>/head. A pinned SHA that is no longer the PR's head is
 # reported (the PR moved on) but still merged at the pinned SHA. A conflict stops the script
-# with the merge left open, so it can be resolved by hand or the list changed.
+# with the merge left open, so it can be resolved by hand or the list changed. The same holds for
+# a patch that no longer applies: upstream changed that code, so read it before dropping the patch.
 set -euo pipefail
 base=""; files_from=""; branch="deploy-rebuild"
 while [ $# -gt 0 ]; do
@@ -50,6 +52,13 @@ while read -r n sha name; do
     || { echo "#$n: conflict; resolve and commit, or change tools/deploy-merges.txt" >&2; exit 67; }
   echo "#$n: merged $sha"
 done <<< "$list"
-git checkout "$files_from" -- DEPLOY.md tools/rebuild-deploy.sh tools/deploy-merges.txt
-git commit -q -m "deploy: DEPLOY.md and the rebuild tooling" -- DEPLOY.md tools/rebuild-deploy.sh tools/deploy-merges.txt
+patches=$(git ls-tree -r --name-only "$files_from" -- tools/patches/ | LC_ALL=C sort)
+for f in $patches; do
+  before=$(git rev-parse HEAD)
+  git show "$files_from:$f" | git am -q -3 \
+    || { echo "$f: does not apply; resolve and 'git am --continue', or remove the patch" >&2; exit 68; }
+  if [ "$(git rev-parse HEAD)" = "$before" ]; then echo "$f: already in the base, remove it"; else echo "$f: applied"; fi
+done
+git checkout "$files_from" -- DEPLOY.md tools
+git commit -q -m "deploy: DEPLOY.md and the rebuild tooling" -- DEPLOY.md tools
 echo "built $branch = $(git rev-parse HEAD); compare: git diff $files_from $branch --stat"
