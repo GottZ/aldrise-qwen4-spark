@@ -14,9 +14,45 @@ through their tags.
 
 | | |
 |---|---|
-| upstream | `Aldrise/aldrise-qwen4-spark` `main` at `ad632ed` (V8.3; the sources are those of tag `v8.3.0` = `23085df`) |
+| upstream | `Aldrise/aldrise-qwen4-spark` `main` at `c0c445e` (tag `v8.3.1` = `4fb6cde`, plus #24, #41 and the fixes for #39, #40, #42) |
 | front end | `server/server_ipc.py` (the Python IPC server), not the native `build/q4_http` |
 | engine flags | our own env file and command line; `unified_decode.env` is not read |
+
+## What changed since `deploy-2026-12-24-2` (upstream `ad632ed`)
+
+| commit | what it means for us |
+|---|---|
+| `4fb6cde` V8.3.1 (#38) | Images and video without Python, in the engine and the native `q4_http`. We run `server_ipc.py`, which keeps its own image path. The engine opens a second socket (`engine.sock.vis`) and loads nothing until something connects to it. |
+| `c3242e2` (#24) | Cache salt per conversation, derived by the server. Off unless `ALDRISE_CACHE_SALT_NS=1`. We leave it off. |
+| `640f331` (#41) | The thresholds of the loop guard are settings now. Their defaults are the values that were fixed before. |
+| `c0c445e` (#39, #42) | Bare JSON as a tool call, repeated tool calls across turns: only in `q4_http`, so not in what we run. |
+| `c0c445e` (#40) | `repetition_penalty` per request, in the engine and in `server_ipc.py`. It was ignored before. It only acts when a client sends it. |
+
+**No new line in our env file is needed.** The six new switches in the engine and `server_ipc.py`
+(`Q4_ANTI_LOOP_LOCK`, `Q4_SOFT_LOOP_LOCK`, `Q4_POST_ESCAPE_PP`, `Q4_POST_ESCAPE_TOPK`, `Q4_VISION_PRELOAD`,
+`ALDRISE_CACHE_SALT_NS`) default to the old behaviour. The four lines for V8.3 below stay necessary.
+
+**Device code.** Of the 1,863 device functions both builds have, all are identical instruction by instruction
+(`cuobjdump -sass`, one hash per function). Two functions were replaced, both only take one more argument for the penalty
+(`gpu_build_dist_top96_k`, `w81_full::prepare`), eight are new (images).
+
+Measured on a test host, `deploy-2026-12-24-2` against this build, same env file, same algorithm table:
+
+| | `deploy-2026-12-24-2` | this build |
+|---|---|---|
+| first-token logprobs of 293 recorded requests, one at a time | reference | all bit-identical, at two starts, also after the trigger runs |
+| 98 recorded requests with sampling and a fixed seed | reference | same text |
+| one-token request of 1.1k tokens, mean / P95 | 213 / 235 ms | 211 / 228 ms |
+| 411 recorded requests, one after the other | 177.9 s | 177.9 s |
+| cold prefill of 60k / 150k tokens, first token | 4.2 s / 10.7 s | 4.2 s / 10.6 s |
+| 300k prompt, all tokens with logprobs | reference | bit-identical |
+| conversation with unrelated requests in between: turns that read the whole prompt again (60k, 90k, 21k tokens) | (V8.3: 0 of 24, 0 of 19, 0 of 39) | 0 of 24, 0 of 19, 0 of 39 |
+| memory of the engine on the GPU / available on the host after start | 61,960 MiB / 50.7 GB | 61,960 MiB / 50.7 GB |
+| QuickGate | 9/9 (V8.3) | 9/9 |
+| ten minutes of mixed load | | 645 requests, 0 errors, no probe with another answer, 87 % of the follow-ups found their prefix (V8.3: 90 and 91 %, `d7a6f75`: 80 to 82 %; the archive code is unchanged) |
+
+**Known upstream gap, no effect for us:** a short request that starts beside a long prefill (`beside_prefill`) does not
+read the four bytes of `repetition_penalty`, so the penalty is dropped there without an error. Seen in 3 of 3 requests; our clients never send it.
 
 ## What changed since `deploy-2026-12-22-1` (upstream `d7a6f75`)
 
@@ -75,7 +111,7 @@ minutes of mixed load.
 | 411 recorded requests, one after the other | 179.1 s | 179.7 s | 180.9 s |
 
 **After every engine or driver update measure the table again and replace it. Never carry an old one over** (one
-exception, checked byte for byte: "Own patch")**:** the engine
+exception, checked function by function: "Device code" above and "Own patch")**:** the engine
 takes every entry that cuBLASLt still accepts, also when it is no longer the fastest or the build has new candidates.
 How: start the new build on the test host with the shipped table, run the recorded requests and a prompt for every step
 of 64 tokens, copy `q4_lt_algos_sm121.bin` out of the runtime directory, then check two starts with it as above. Two
@@ -114,7 +150,8 @@ refuses a sampled prompt on slot 0 before its prefill, or it takes slot 0 for a 
 errors fail the audit. No device code and no number changes. What is given up: with several slots, a request on
 slot 0 without any counted row is no longer an error.
 
-**How long.** Upstream `main` at `c0c445e` (V8.3.1) does not have it; the patch applies there unchanged. Carry it
+**How long.** Upstream `main` at `c0c445e` (V8.3.1) does not have it: built from there without the patch, the engine
+ended in 5 of 5 starts on the first run of the trigger. The patch applies there unchanged. Carry it
 over every upstream update until upstream has its own fix. The rebuild script applies it, says so when the base
 already contains it, and stops when it no longer applies. Then read what upstream changed before dropping it, and
 run the trigger below against the new build.
@@ -130,7 +167,8 @@ sleep 1; curl -s $URL -H 'Content-Type: application/json' -d @long.json & sleep 
 
 A run that hit the window leaves one line `[W19_STOCH] ... rows=0` in the engine log.
 
-Measured on the test host, `deploy-2026-12-24-1` against this build, same env file, same algorithm table:
+Measured on the test host at `ad632ed`, `deploy-2026-12-24-1` against `deploy-2026-12-24-2`, same env file, same algorithm table.
+With this build (`deploy-2026-12-24-3`) again: trigger 25 of 25 runs answered, window hit in all 25, reclaimer cases 3 of 3 and 3 of 3 fine.
 
 | | without the patch | with the patch |
 |---|---|---|
@@ -141,14 +179,17 @@ Measured on the test host, `deploy-2026-12-24-1` against this build, same env fi
 | one-token request of 1.1k tokens, mean / P95 | 211 / 227 ms | 212 / 229 ms |
 | device code (`.nv_fatbin` of `q4_engine`, `q4_engine.o`, `w19_stoch.o`) | reference | byte-identical |
 
-The fixed algorithm table stays the one measured for `deploy-2026-12-24-1`: device code and candidate list are the
-same, so there is nothing new to measure. This is the only case in which it may be carried over.
+The fixed algorithm table stays the one measured for `deploy-2026-12-24-1`, for the patch and for `c0c445e`: the list of
+candidates, the library, the driver and every device function around the matrix calls are the same, so there is nothing new to
+measure. One request at a time, no entry was missing. Under parallel load the table is not complete: the engine measured
+four entries of its own (all `M=576`), the build before three others (`M=1216`, `M=1920`). An old table may only be carried
+over in this case.
 
 ## Not included
 
 | PR | reason |
 |---|---|
-| #24 cache salt per conversation | Open upstream. Our clients send neither `cache_salt` nor `metadata.user_id`, so the salt would come from the system text. The engine uses it only as a filter when it matches a prefix: it can take hits away, never add one. |
+| #24 cache salt per conversation | In upstream since `c3242e2`, off by default, and we leave it off. Our clients send neither `cache_salt` nor `metadata.user_id`, so the salt would come from the system text. The engine uses it only as a filter when it matches a prefix: it can take hits away, never add one. |
 
 ## Rebuild on a new upstream main
 
