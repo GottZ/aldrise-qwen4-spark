@@ -1,0 +1,5 @@
+# Merge list for the `deploy` branch, applied in this order on top of upstream main.
+# Fields: PR number, pinned head SHA, short name. Lines starting with # are ignored.
+# A PR listed here is merged with --no-ff at exactly the pinned SHA (no rebase, authors kept).
+# To take a newer head of a PR, change the SHA here after it has been reviewed and tested.
+# (empty since 2026-12-22: #28, #31 and #32 are in upstream main as 0bdea98, 6f7e2e9 and 589995f)

@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jan-Stefan Janetzky <git@gottz.de>
+Date: Thu, 24 Dec 2026 07:39:18 +0100
+Subject: [PATCH] Engine: empty W19 counters at the end of a request are no
+ failed audit
+
+There is one set of W19 counters for all slots. Head::begin() clears it at
+the start of every sampled prefill, and rows of packed decode steps are not
+counted. A sampled request on slot 0 that ends while another request with
+the same top_k is still in its prefill therefore finds rows=0, and report()
+ended the whole process with "W19 failed stochastic audit". The KV reclaimer
+reaches the same line when it refuses a sampled prompt on slot 0 before its
+prefill, or takes slot 0 for a sampled prompt on another slot.
+
+With more than one slot, or for a request the reclaimer ended, only counted
+errors are a failed audit now. A single slot still has to project a row.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/q4_engine.cu | 9 +++++++--
+ src/w19_stoch.cu | 4 ++--
+ src/w19_stoch.h  | 3 ++-
+ 3 files changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/src/q4_engine.cu b/src/q4_engine.cu
+index 7fd214d..98c8297 100644
+--- a/src/q4_engine.cu
++++ b/src/q4_engine.cu
+@@ -20218,7 +20218,7 @@ struct Q4Engine {
+             }
+             int n_acc = h_pin->vout[0];
+             if(point && unsigned(n_acc)>=unsigned(step_use_tree && w17_active(step_M)?w11_keep:step_M)) {
+-                w19_stoch.report(stream);
++                w19_stoch.report(false,stream);
+                 throw std::runtime_error("invalid W19 tree packet "+std::to_string(n_acc));
+             }
+             if (!conf_tune.trace_path.empty() && tr_kavail > 0) {
+@@ -22209,7 +22209,12 @@ static void run_ipc_server_batched(Q4Engine& eng, const std::string& sock_path,
+                     sl.prof_dr_steps, sl.prof_dr_acc, sl.prof_dr_prop,
+                     sl.prof_pk_steps, sl.prof_pk_acc, sl.prof_pk_prop);
+         }
+-        if(s==0 && sl.certified_k && eng.w19_stoch.k == sl.certified_k) eng.w19_stoch.report(eng.stream);
++        // Every sampled prefill clears the counters, on any slot, and rows of
++        // packed steps are not counted.  So a request that ends beside another
++        // one's prefill, or that the KV reclaimer ended before its first row,
++        // can find them empty.  Only counted errors are a failed audit then.
++        if(s==0 && sl.certified_k && eng.w19_stoch.k == sl.certified_k)
++            eng.w19_stoch.report(eng.max_batch>1 || sl.evicted, eng.stream);
+         if (eng.span17.state) fprintf(stderr,"[W18_DEVICE] calls=%lld host_wide=0\n",eng.w16.calls);
+         else if (eng.w16.host) eng.w16.report();
+         eng.span17.report(eng.w16.calls);
+diff --git a/src/w19_stoch.cu b/src/w19_stoch.cu
+index 1cfa2e0..0eb904e 100644
+--- a/src/w19_stoch.cu
++++ b/src/w19_stoch.cu
+@@ -416,13 +416,13 @@ void Head::verify(int m,const int* drafts,const int* parent,double t,double p,
+     else walk<Max><<<1,32,0,stream>>>(state->rows,m,drafts,parent,0,0,seed,draw,packet,path);
+     check(cudaGetLastError());
+ }
+-void Head::report(cudaStream_t stream) {
++void Head::report(bool may_be_empty,cudaStream_t stream) {
+     Stats s{};
+     check(cudaMemcpyAsync(&s,&state->rows->stats,sizeof(s),cudaMemcpyDeviceToHost,stream));
+     check(cudaStreamSynchronize(stream));
+     fprintf(stderr,"[W19_STOCH] k=%d calls=%u trees=%u linear=%u rows=%u oracle=%u id_errors=%u score_errors=%u probability_errors=%u invalid=%u union_ids=%llu refined=%llu tlev=%u\n",
+         k,s.calls,s.trees,s.linear,s.rows,s.oracle,s.id_errors,s.score_errors,s.probability_errors,s.invalid_rows,s.union_ids,s.refined,s.leviathan);
+-    if(!s.rows || s.invalid_rows || s.id_errors || s.score_errors || s.probability_errors ||
++    if((!s.rows && !may_be_empty) || s.invalid_rows || s.id_errors || s.score_errors || s.probability_errors ||
+        (state->oracle && s.rows!=s.oracle))throw std::runtime_error("W19 failed stochastic audit");
+ }
+ // Optional trace for a separate exhaustive BF16 pass. Read the retained
+diff --git a/src/w19_stoch.h b/src/w19_stoch.h
+index 40d1336..00489ab 100644
+--- a/src/w19_stoch.h
++++ b/src/w19_stoch.h
+@@ -24,7 +24,8 @@ struct Head {
+     void sample(double t,double p,uint64_t seed,uint64_t draw,int* token,cudaStream_t stream);
+     void verify(int m,const int* drafts,const int* parent,double t,double p,
+                 const uint64_t* seed,const uint64_t* draw,int* packet,int* path,cudaStream_t stream,bool leviathan=false);
+-    void report(cudaStream_t stream);
++    // may_be_empty: no projected row is no failure (the counters are shared by all slots).
++    void report(bool may_be_empty,cudaStream_t stream);
+     void destroy();
+ };
+ } // w19st
