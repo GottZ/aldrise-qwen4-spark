@@ -24,7 +24,8 @@ struct Head {
     void sample(double t,double p,uint64_t seed,uint64_t draw,int* token,cudaStream_t stream);
     void verify(int m,const int* drafts,const int* parent,double t,double p,
                 const uint64_t* seed,const uint64_t* draw,int* packet,int* path,cudaStream_t stream,bool leviathan=false);
-    void report(cudaStream_t stream);
+    // may_be_empty: no projected row is no failure (the counters are shared by all slots).
+    void report(bool may_be_empty,cudaStream_t stream);
     void destroy();
 };
 } // w19st

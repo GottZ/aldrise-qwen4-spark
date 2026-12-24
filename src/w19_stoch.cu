@@ -416,13 +416,13 @@ void Head::verify(int m,const int* drafts,const int* parent,double t,double p,
     else walk<Max><<<1,32,0,stream>>>(state->rows,m,drafts,parent,0,0,seed,draw,packet,path);
     check(cudaGetLastError());
 }
-void Head::report(cudaStream_t stream) {
+void Head::report(bool may_be_empty,cudaStream_t stream) {
     Stats s{};
     check(cudaMemcpyAsync(&s,&state->rows->stats,sizeof(s),cudaMemcpyDeviceToHost,stream));
     check(cudaStreamSynchronize(stream));
     fprintf(stderr,"[W19_STOCH] k=%d calls=%u trees=%u linear=%u rows=%u oracle=%u id_errors=%u score_errors=%u probability_errors=%u invalid=%u union_ids=%llu refined=%llu tlev=%u\n",
         k,s.calls,s.trees,s.linear,s.rows,s.oracle,s.id_errors,s.score_errors,s.probability_errors,s.invalid_rows,s.union_ids,s.refined,s.leviathan);
-    if(!s.rows || s.invalid_rows || s.id_errors || s.score_errors || s.probability_errors ||
+    if((!s.rows && !may_be_empty) || s.invalid_rows || s.id_errors || s.score_errors || s.probability_errors ||
        (state->oracle && s.rows!=s.oracle))throw std::runtime_error("W19 failed stochastic audit");
 }
 // Optional trace for a separate exhaustive BF16 pass. Read the retained

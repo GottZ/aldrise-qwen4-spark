@@ -20218,7 +20218,7 @@ struct Q4Engine {
             }
             int n_acc = h_pin->vout[0];
             if(point && unsigned(n_acc)>=unsigned(step_use_tree && w17_active(step_M)?w11_keep:step_M)) {
-                w19_stoch.report(stream);
+                w19_stoch.report(false,stream);
                 throw std::runtime_error("invalid W19 tree packet "+std::to_string(n_acc));
             }
             if (!conf_tune.trace_path.empty() && tr_kavail > 0) {
@@ -22209,7 +22209,12 @@ static void run_ipc_server_batched(Q4Engine& eng, const std::string& sock_path, 
                     sl.prof_dr_steps, sl.prof_dr_acc, sl.prof_dr_prop,
                     sl.prof_pk_steps, sl.prof_pk_acc, sl.prof_pk_prop);
         }
-        if(s==0 && sl.certified_k && eng.w19_stoch.k == sl.certified_k) eng.w19_stoch.report(eng.stream);
+        // Every sampled prefill clears the counters, on any slot, and rows of
+        // packed steps are not counted.  So a request that ends beside another
+        // one's prefill, or that the KV reclaimer ended before its first row,
+        // can find them empty.  Only counted errors are a failed audit then.
+        if(s==0 && sl.certified_k && eng.w19_stoch.k == sl.certified_k)
+            eng.w19_stoch.report(eng.max_batch>1 || sl.evicted, eng.stream);
         if (eng.span17.state) fprintf(stderr,"[W18_DEVICE] calls=%lld host_wide=0\n",eng.w16.calls);
         else if (eng.w16.host) eng.w16.report();
         eng.span17.report(eng.w16.calls);
